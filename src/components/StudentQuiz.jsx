@@ -14,7 +14,7 @@ const shuffleQuestions = (items) => {
   return shuffled
 }
 
-function StudentQuiz({ onFinish }) {
+function StudentQuiz({ onFinish, onSaveQuizAttempt, onViewRecommendations }) {
   const [questions, setQuestions] = useState([])
   const [loading, setLoading] = useState(true)
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0)
@@ -71,13 +71,31 @@ function StudentQuiz({ onFinish }) {
   // 4. Finaliza e calcula a pontuação
   const handleSubmit = () => {
     let calculatedScore = 0
-    questions.forEach((q) => {
-      if (userAnswers[q.id] === q.correctAnswer) {
-        calculatedScore++
+    const questionsDetail = questions.map((q) => {
+      const isCorrect = userAnswers[q.id] === q.correctAnswer
+      if (isCorrect) calculatedScore++
+      return {
+        id: q.id,
+        category: q.category,
+        prompt: q.prompt,
+        userAnswer: userAnswers[q.id] || null,
+        correctAnswer: q.correctAnswer,
+        isCorrect
       }
     })
+
     setScore(calculatedScore)
     setQuizSubmitted(true)
+
+    if (onSaveQuizAttempt) {
+      onSaveQuizAttempt({
+        id: `QUIZ-${Date.now()}`,
+        timestamp: new Date().toISOString(),
+        score: calculatedScore,
+        totalQuestions: questions.length,
+        questions: questionsDetail
+      })
+    }
   }
 
   // 5. Reinicia e sorteia novamente as questões
@@ -149,10 +167,19 @@ function StudentQuiz({ onFinish }) {
           ))}
         </div>
 
-        <div className="result-actions">
+        <div className="result-actions" style={{ flexWrap: 'wrap', gap: '10px' }}>
           <button onClick={handleExitQuiz} className="quiz-btn">
             Voltar para a Área do Aluno
           </button>
+          {onViewRecommendations && (
+            <button
+              onClick={onViewRecommendations}
+              className="quiz-btn"
+              style={{ background: 'rgba(239, 68, 68, 0.15)', borderColor: '#ef4444', color: '#ef4444' }}
+            >
+              🎯 Ver Recomendações de Estudos (US16)
+            </button>
+          )}
           <button onClick={handleRestartQuiz} className="quiz-btn primary">
             Sortear Novas Questões
           </button>

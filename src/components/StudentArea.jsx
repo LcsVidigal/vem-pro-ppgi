@@ -1,14 +1,19 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { collection, onSnapshot, doc, setDoc, deleteDoc } from 'firebase/firestore'
 import { db } from '../firebase'
 import { INITIAL_QUESTIONS } from '../data/initialQuestions'
 import { PREDEFINED_AREAS } from '../data/predefinedAreas'
 import StudentQuiz from './StudentQuiz'
 import StudentSimulado from './StudentSimulado'
+import StudentRecommendations from './StudentRecommendations'
+import {
+  calculatePerformanceBySubject,
+  buildRecommendedStudyTrack
+} from '../utils/performanceAnalytics'
 import './StudentArea.css'
 
 function StudentArea({ user, onOpenProfile }) {
-  // Navigation views inside Student Area: 'dashboard' | 'select_area' | 'track' | 'track_study' | 'quiz' | 'simulado' | 'exams'
+  // Navigation views inside Student Area: 'dashboard' | 'select_area' | 'track' | 'track_study' | 'quiz' | 'simulado' | 'exams' | 'recommendations'
   const [currentView, setCurrentView] = useState('dashboard')
   const [simuladoInitialTab, setSimuladoInitialTab] = useState('exam') // 'exam' | 'history'
 
@@ -29,6 +34,17 @@ function StudentArea({ user, onOpenProfile }) {
   // Histórico de Simulados (15 questões / 30 minutos)
   const [simuladoHistory, setSimuladoHistory] = useState(() => {
     const historyKey = user?.uid ? `simulado_history_${user.uid}` : 'simulado_history_guest'
+    try {
+      const cached = localStorage.getItem(historyKey)
+      return cached ? JSON.parse(cached) : []
+    } catch {
+      return []
+    }
+  })
+
+  // Histórico de Questões do Modo Livre (Quiz)
+  const [quizHistory, setQuizHistory] = useState(() => {
+    const historyKey = user?.uid ? `quiz_history_${user.uid}` : 'quiz_history_guest'
     try {
       const cached = localStorage.getItem(historyKey)
       return cached ? JSON.parse(cached) : []
@@ -246,6 +262,108 @@ function StudentArea({ user, onOpenProfile }) {
     }
   }
 
+  // 2.2 Sincroniza Histórico de Quiz (Modo Livre) com Firestore e LocalStorage
+  useEffect(() => {
+    const historyKey = user?.uid ? `quiz_history_${user.uid}` : 'quiz_history_guest'
+    try {
+      const cached = localStorage.getItem(historyKey)
+      if (cached) {
+        setQuizHistory(JSON.parse(cached))
+      }
+    } catch {
+      // ignore
+    }
+
+    if (!user?.uid) return
+
+    const historyDocRef = doc(db, 'quiz_history', user.uid)
+    const unsubscribe = onSnapshot(
+      historyDocRef,
+      (docSnap) => {
+        if (docSnap.exists()) {
+          const data = docSnap.data()
+          if (Array.isArray(data.attempts)) {
+            setQuizHistory(data.attempts)
+            localStorage.setItem(historyKey, JSON.stringify(data.attempts))
+          }
+        }
+      },
+      (error) => {
+        console.warn('Aviso ao sincronizar histórico de quiz com Firestore:', error)
+      }
+    )
+
+    return () => unsubscribe()
+  }, [user?.uid])
+
+  // Salva nova tentativa no histórico de quiz do Modo Livre
+  const handleSaveQuizAttempt = async (attemptRecord) => {
+    const historyKey = user?.uid ? `quiz_history_${user.uid}` : 'quiz_history_guest'
+    const updatedHistory = [attemptRecord, ...quizHistory]
+    setQuizHistory(updatedHistory)
+    localStorage.setItem(historyKey, JSON.stringify(updatedHistory))
+
+    if (user?.uid) {
+      try {
+        const historyDocRef = doc(db, 'quiz_history', user.uid)
+        await setDoc(historyDocRef, {
+          updatedAt: new Date().toISOString(),
+          attempts: updatedHistory
+        })
+      } catch (err) {
+        console.warn('Histórico de quiz salvo localmente (aviso do Firestore):', err)
+      }
+    }
+  }
+
+  // US16: Diagnóstico de Desempenho e Recomendações em tempo real
+  const performanceSummary = useMemo(() => {
+    return calculatePerformanceBySubject({
+      simuladoHistory,
+      studyTrack,
+      quizHistory,
+      allQuestions
+    })
+  }, [simuladoHistory, studyTrack, quizHistory, allQuestions])
+
+  // US16: Cria Trilha Recomendada com Assuntos de Menor Nota
+  const handleGenerateRecommendedTrack = async (targetTrackOrSubjects, missedIds = [], trackSize = 10) => {
+    let trackToSave = null
+
+    if (targetTrackOrSubjects && targetTrackOrSubjects.questions) {
+      // Objeto de trilha já estruturado
+      trackToSave = targetTrackOrSubjects
+    } else {
+      let subjectsList = Array.isArray(targetTrackOrSubjects) && targetTrackOrSubjects.length > 0
+        ? targetTrackOrSubjects
+        : performanceSummary.criticalSubjects.map((s) => s.subject)
+
+      if (subjectsList.length === 0) {
+        // Fallback: seleciona assuntos com menor acerto geral ou primeiros tópicos do edital
+        subjectsList = performanceSummary.subjects.slice(0, 3).map((s) => s.subject)
+      }
+
+      const relevantMissedIds = [
+        ...missedIds,
+        ...performanceSummary.subjects
+          .filter((s) => subjectsList.includes(s.subject))
+          .flatMap((s) => s.missedQuestionIds || [])
+      ]
+
+      trackToSave = buildRecommendedStudyTrack({
+        targetSubjectNames: subjectsList,
+        allQuestions,
+        missedQuestionIds: relevantMissedIds,
+        trackSize
+      })
+    }
+
+    if (trackToSave) {
+      await saveTrack(trackToSave)
+      setCurrentView('track')
+    }
+  }
+
   // Helper to persist study track to Firestore and LocalStorage (CA04)
   const saveTrack = async (updatedTrack) => {
     setStudyTrack(updatedTrack)
@@ -442,7 +560,13 @@ function StudentArea({ user, onOpenProfile }) {
 
   // Render Modo Livre (US04)
   if (currentView === 'quiz') {
-    return <StudentQuiz onFinish={() => setCurrentView('dashboard')} />
+    return (
+      <StudentQuiz
+        onFinish={() => setCurrentView('dashboard')}
+        onSaveQuizAttempt={handleSaveQuizAttempt}
+        onViewRecommendations={() => setCurrentView('recommendations')}
+      />
+    )
   }
 
   // Render Simulado Cronometrado (15 Questões / 30 Minutos)
@@ -455,6 +579,10 @@ function StudentArea({ user, onOpenProfile }) {
         onSaveHistory={handleSaveSimuladoAttempt}
         onClearHistory={handleClearSimuladoHistory}
         onFinish={() => setCurrentView('dashboard')}
+        onViewRecommendations={() => setCurrentView('recommendations')}
+        onCreateRecommendedTrack={(subjectNames, missedIds) => {
+          handleGenerateRecommendedTrack(subjectNames, missedIds)
+        }}
       />
     )
   }
@@ -539,6 +667,27 @@ function StudentArea({ user, onOpenProfile }) {
             <p className="value">{completedCount > 0 ? `${accuracyPercent}%` : '--'}</p>
           </div>
         </div>
+
+        <div
+          className="quick-stat-card"
+          onClick={() => setCurrentView('recommendations')}
+          style={{ cursor: 'pointer' }}
+          title="Clique para acessar o Diagnóstico e Recomendações Personalizadas de Estudos (US16)"
+        >
+          <div className="quick-stat-icon" style={{ background: 'rgba(239, 68, 68, 0.14)', color: '#ef4444' }}>
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+              <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+            </svg>
+          </div>
+          <div className="quick-stat-info">
+            <h4>Recomendações (US16)</h4>
+            <p className="value" style={{ fontSize: '15px', color: performanceSummary.criticalSubjects.length > 0 ? '#ef4444' : 'var(--text-h)' }}>
+              {performanceSummary.overallStats.hasHistory
+                ? `${performanceSummary.criticalSubjects.length} Crítico(s)`
+                : 'Novo Teste'}
+            </p>
+          </div>
+        </div>
       </section>
 
       {/* ====================================================================
@@ -602,6 +751,91 @@ function StudentArea({ user, onOpenProfile }) {
                     Montar Minha Trilha
                   </button>
                 )}
+              </div>
+            </article>
+
+            {/* CARD US16: Recomendações Personalizadas de Estudos */}
+            <article className="student-dashboard-card featured" style={{ borderColor: 'rgba(239, 68, 68, 0.35)' }}>
+              <div className="card-top-row">
+                <div className="card-icon-wrapper" style={{ background: 'rgba(239, 68, 68, 0.14)', color: '#ef4444' }}>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                    <circle cx="12" cy="12" r="10" />
+                    <circle cx="12" cy="12" r="6" />
+                    <circle cx="12" cy="12" r="2" />
+                  </svg>
+                </div>
+                <span className="card-tag" style={{ color: '#ef4444', background: 'rgba(239, 68, 68, 0.15)' }}>
+                  🎯 Diagnóstico Inteligente • US16
+                </span>
+              </div>
+
+              <h2 className="card-title">Recomendações Personalizadas de Estudos</h2>
+              <p className="card-description">
+                Identifique exatamente onde você precisa concentrar esforços. O sistema analisa seu histórico de notas e erros para indicar suas disciplinas mais fracas e gerar uma trilha de reforço sob medida para sua aprovação no PPGI.
+              </p>
+
+              {performanceSummary.overallStats.hasHistory ? (
+                <div className="card-mini-progress" style={{ marginBottom: '16px' }}>
+                  <div className="mini-progress-labels">
+                    <span>Assuntos que exigem atenção prioritária</span>
+                    <span style={{ color: performanceSummary.criticalSubjects.length > 0 ? '#ef4444' : '#22c55e', fontWeight: 700 }}>
+                      {performanceSummary.criticalSubjects.length > 0
+                        ? `${performanceSummary.criticalSubjects.length} com menor nota (<60%)`
+                        : 'Nenhum crítico no momento!'}
+                    </span>
+                  </div>
+
+                  {performanceSummary.criticalSubjects.length > 0 ? (
+                    <div className="mini-indicators-row" style={{ marginTop: '8px', flexWrap: 'wrap', gap: '6px' }}>
+                      {performanceSummary.criticalSubjects.slice(0, 3).map((cs) => (
+                        <span
+                          key={cs.subject}
+                          className="mini-badge"
+                          style={{
+                            background: 'rgba(239, 68, 68, 0.12)',
+                            color: '#ef4444',
+                            border: '1px solid rgba(239, 68, 68, 0.3)',
+                            fontWeight: 600
+                          }}
+                        >
+                          🚨 {cs.subject} ({cs.accuracyPercent}%)
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="mini-indicators-row" style={{ marginTop: '8px' }}>
+                      <span className="mini-badge completed">
+                        🌟 Excelente consistência em todas as matérias avaliadas!
+                      </span>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="card-mini-progress" style={{ marginBottom: '16px' }}>
+                  <div className="mini-indicators-row">
+                    <span className="mini-badge in-progress" style={{ width: '100%' }}>
+                      📊 Faça um simulado ou responda questões para calibrar seu diagnóstico.
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <div className="card-actions">
+                <button
+                  onClick={() => setCurrentView('recommendations')}
+                  className="nav-btn nav-btn-primary"
+                  style={{ background: '#ef4444', borderColor: '#ef4444' }}
+                >
+                  Ver Diagnóstico & Recomendações
+                </button>
+                <button
+                  onClick={() => {
+                    handleGenerateRecommendedTrack()
+                  }}
+                  className="nav-btn nav-btn-outline"
+                >
+                  🎯 Gerar Trilha de Reforço
+                </button>
               </div>
             </article>
 
@@ -770,6 +1004,25 @@ function StudentArea({ user, onOpenProfile }) {
             </article>
           </div>
         </main>
+      )}
+
+      {/* ====================================================================
+          VIEW: RECOMENDAÇÕES PERSONALIZADAS DE ESTUDOS (US16)
+          ==================================================================== */}
+      {currentView === 'recommendations' && (
+        <StudentRecommendations
+          simuladoHistory={simuladoHistory}
+          studyTrack={studyTrack}
+          quizHistory={quizHistory}
+          allQuestions={allQuestions}
+          onBack={() => setCurrentView('dashboard')}
+          onGenerateTrack={handleGenerateRecommendedTrack}
+          onStartSimulado={() => {
+            setSimuladoInitialTab('exam')
+            setCurrentView('simulado')
+          }}
+          onViewActiveTrack={() => setCurrentView('track')}
+        />
       )}
 
       {/* ====================================================================

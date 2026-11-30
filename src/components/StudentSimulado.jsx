@@ -60,7 +60,9 @@ function StudentSimulado({
   history = [],
   onSaveHistory,
   onClearHistory,
-  onFinish
+  onFinish,
+  onViewRecommendations,
+  onCreateRecommendedTrack
 }) {
   // Aba/modo atual: 'intro' (instruções e regras) | 'exam' (prova ativa) | 'result' (resultado/revisão) | 'history' (histórico)
   const [mode, setMode] = useState(initialTab === 'history' ? 'history' : 'intro')
@@ -358,6 +360,15 @@ function StudentSimulado({
               ← Voltar ao Painel do Aluno
             </button>
             <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+              {history.length > 0 && onViewRecommendations && (
+                <button
+                  onClick={onViewRecommendations}
+                  className="nav-btn nav-btn-outline"
+                  style={{ color: '#ef4444', borderColor: 'rgba(239, 68, 68, 0.4)', background: 'rgba(239, 68, 68, 0.08)' }}
+                >
+                  🎯 Recomendações de Estudos (US16)
+                </button>
+              )}
               {history.length > 0 && onClearHistory && (
                 <button
                   onClick={() => {
@@ -503,6 +514,15 @@ function StudentSimulado({
           </button>
 
           <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+            {onViewRecommendations && (
+              <button
+                onClick={onViewRecommendations}
+                className="nav-btn nav-btn-outline"
+                style={{ color: '#ef4444', borderColor: 'rgba(239, 68, 68, 0.4)', background: 'rgba(239, 68, 68, 0.08)' }}
+              >
+                🎯 Recomendações de Estudos (US16)
+              </button>
+            )}
             <button onClick={() => setMode('history')} className="nav-btn nav-btn-outline">
               📜 Ver Histórico ({history.length})
             </button>
@@ -594,6 +614,126 @@ function StudentSimulado({
             </div>
           </div>
         </div>
+
+        {/* Banner US16: Recomendações de Estudos e Trilha de Reforço pós-simulado */}
+        {(() => {
+          const categoryAnalysis = {}
+          ;(activeResult.questions || []).forEach((q) => {
+            const cat = q.category || 'Geral'
+            if (!categoryAnalysis[cat]) {
+              categoryAnalysis[cat] = { category: cat, total: 0, correct: 0, wrong: 0, missedIds: [] }
+            }
+            categoryAnalysis[cat].total++
+            if (q.isCorrect) {
+              categoryAnalysis[cat].correct++
+            } else {
+              categoryAnalysis[cat].wrong++
+              categoryAnalysis[cat].missedIds.push(q.id)
+            }
+          })
+
+          const weakCategories = Object.values(categoryAnalysis)
+            .filter((c) => c.wrong > 0)
+            .sort((a, b) => (a.correct / a.total) - (b.correct / b.total))
+
+          return (
+            <div
+              className="simulado-recommendation-box"
+              style={{
+                margin: '20px 0',
+                padding: '20px 24px',
+                borderRadius: '14px',
+                background: 'linear-gradient(135deg, rgba(239, 68, 68, 0.08) 0%, rgba(170, 59, 255, 0.08) 100%)',
+                border: '1px solid rgba(239, 68, 68, 0.35)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '14px'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
+                <span
+                  style={{
+                    fontSize: '11.5px',
+                    fontWeight: 700,
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.5px',
+                    color: '#ef4444',
+                    background: 'rgba(239, 68, 68, 0.15)',
+                    padding: '3px 10px',
+                    borderRadius: '6px'
+                  }}
+                >
+                  🎯 US16 • Diagnóstico Pós-Simulado
+                </span>
+                {onViewRecommendations && (
+                  <button
+                    type="button"
+                    onClick={onViewRecommendations}
+                    className="nav-btn nav-btn-outline"
+                    style={{ fontSize: '13px', padding: '6px 14px' }}
+                  >
+                    Ver Todas as Recomendações →
+                  </button>
+                )}
+              </div>
+
+              <div>
+                <h3 style={{ margin: '0 0 6px 0', fontSize: '19px', color: 'var(--text-h)' }}>
+                  {weakCategories.length > 0
+                    ? 'Identificamos assuntos onde você precisa concentrar esforços'
+                    : 'Excelente desempenho! Todas as questões respondidas corretamente'}
+                </h3>
+                <p style={{ margin: 0, fontSize: '14px', color: 'var(--text)', lineHeight: 1.5 }}>
+                  {weakCategories.length > 0
+                    ? 'Você cometeu erros nas disciplinas listadas abaixo. Gere uma trilha de estudos personalizada focada nestes tópicos para reforçar o aprendizado e sanar suas dúvidas antes do processo seletivo do PPGI.'
+                    : 'Você dominou os assuntos deste simulado! Continue praticando com novos simulados ou explore a visão geral de recomendações para manter a consistência.'}
+                </p>
+              </div>
+
+              {weakCategories.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+                  <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-h)' }}>
+                    Disciplinas para reforço:
+                  </span>
+                  {weakCategories.map((wc) => (
+                    <span
+                      key={wc.category}
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: '8px',
+                        fontSize: '12.5px',
+                        fontWeight: 600,
+                        background: 'rgba(239, 68, 68, 0.14)',
+                        color: '#ef4444',
+                        border: '1px solid rgba(239, 68, 68, 0.3)'
+                      }}
+                    >
+                      {wc.category} ({wc.correct}/{wc.total} acertos • {wc.wrong} erro(s))
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {weakCategories.length > 0 && onCreateRecommendedTrack && (
+                <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', marginTop: '4px' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onCreateRecommendedTrack(
+                        weakCategories.map((w) => w.category),
+                        weakCategories.flatMap((w) => w.missedIds)
+                      )
+                    }}
+                    className="nav-btn nav-btn-primary"
+                    style={{ background: '#ef4444', borderColor: '#ef4444', color: '#fff', fontWeight: 700 }}
+                  >
+                    🚀 Gerar Trilha de Reforço com Estes Assuntos
+                  </button>
+                </div>
+              )}
+            </div>
+          )
+        })()}
 
         {/* Correção Questão por Questão */}
         <div className="results-summary">

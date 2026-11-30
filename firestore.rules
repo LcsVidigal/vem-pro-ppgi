@@ -28,7 +28,12 @@ service cloud.firestore {
       allow read, write: if true;
     }
 
-    // 6. Configurações Compartilhadas (ex: token do Gemini em settings/gemini)
+    // 6. Histórico do Modo Livre / Quiz
+    match /quiz_history/{userId} {
+      allow read, write: if true;
+    }
+
+    // 7. Configurações Compartilhadas (ex: token do Gemini em settings/gemini)
     match /settings/{docId} {
       allow read, write: if true;
     }
